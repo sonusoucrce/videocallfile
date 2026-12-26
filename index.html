@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video Call — Room Code & Random (VIP Locked)</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 16px; }
+    header { width: 100%; max-width: 1060px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+    .pill { background: #1e293b; border: 1px solid #334155; padding: 6px 12px; border-radius: 999px; font-size: 0.85rem; }
+    .pill.locked { background: #334155; color: #cbd5e1; }
+    .pill.ban { background: #7f1d1d; color: #fecaca; border-color: #dc2626; }
+    .controls { width: 100%; max-width: 1060px; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 12px; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 10px; }
+    input { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 14px; }
+    button { padding: 10px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; }
+    button.random { background: #0d9488; }
+    button.danger { background: #dc2626; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #status { margin-bottom: 12px; color: #38bdf8; text-align: center; font-size: 0.95rem; }
+    .videos { width: 100%; max-width: 1060px; display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+    .box { position: relative; background: #020617; border: 1px solid #334155; border-radius: 12px; overflow: hidden; aspect-ratio: 16/9; }
+    video { width: 100%; height: 100%; object-fit: cover; transition: filter 0.15s ease; }
+    body.privacy-blur video { filter: blur(28px) brightness(0.35); }
+    .watermark { position: absolute; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.18); font-size: 1rem; transform: rotate(-18deg); text-align: center; }
+    .label { position: absolute; bottom: 8px; left: 10px; background: rgba(0,0,0,0.65); padding: 4px 10px; border-radius: 6px; font-size: 0.8rem; }
+    .banner { width: 100%; max-width: 1060px; margin-top: 12px; font-size: 0.82rem; color: #94a3b8; text-align: center; }
+  </style>
+</head>
+<body oncontextmenu="return false;">
+  <header>
+    <h1 style="margin:0; font-size:1.35rem;">Video Call</h1>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <span id="strikePill" class="pill">Strikes: 0 / 3</span>
+      <span class="pill locked" title="VIP abhi lock hai">VIP: Locked (Upgrade Later)</span>
+    </div>
+  </header>
+
+  <div class="controls">
+    <input id="nickInput" placeholder="नाम (Optional)" style="width:140px;" />
+    <input id="roomInput" placeholder="Room code (e.g. call123)" style="width:170px;" />
+    <button id="joinRoomBtn">Join Room</button>
+    <button id="randomBtn" class="random">Random Call</button>
+    <button id="muteBtn" class="secondary" disabled>Mute</button>
+    <button id="camBtn" class="secondary" disabled>Camera Off</button>
+    <button id="leaveBtn" class="danger" disabled>End Call</button>
+  </div>
+
+  <div id="status">तैयार है — Room code डालें या Random Call दबाएँ</div>
+
+  <div class="videos">
+    <div class="box">
+      <video id="localVideo" autoplay playsinline muted></video>
+      <div class="watermark" id="wmLocal"></div>
+      <div class="label">आप (You)</div>
+    </div>
+    <div class="box">
+      <video id="remoteVideo" autoplay playsinline></video>
+      <div class="watermark" id="wmRemote"></div>
+      <div class="label" id="remoteLabel">दूसरा व्यक्ति</div>
+    </div>
+  </div>
+
+  <div class="banner">
+    नोट: ब्राउज़र में OS स्क्रीनशॉट या बाहर के कैमरे से फ़ोटो को 100% ब्लॉक नहीं किया जा सकता। Tab-switch/PrintScreen प्रयास पर strike दर्ज होगी; 3 strikes पर 3 दिन का temporary ban लगेगा।
+  </div>
+
+  <script>
+    const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+    let userId = localStorage.getItem("vc_uid");
+    if (!userId) {
+      userId = "u_" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem("vc_uid", userId);
+    }
+
+    const nickInput = document.getElementById("nickInput");
+    const roomInput = document.getElementById("roomInput");
+    const joinRoomBtn = document.getElementById("joinRoomBtn");
+    const randomBtn = document.getElementById("randomBtn");
+    const muteBtn = document.getElementById("muteBtn");
+    const camBtn = document.getElementById("camBtn");
+    const leaveBtn = document.getElementById("leaveBtn");
+    const statusEl = document.getElementById("status");
+    const strikePill = document.getElementById("strikePill");
+    const localVideo = document.getElementById("localVideo");
+    const remoteVideo = document.getElementById("remoteVideo");
+    const remoteLabel = document.getElementById("remoteLabel");
+
+    let ws = null, pc = null, localStream = null, isBanned = false, lastViolationAt = 0;
+
+    function updateWatermark() {
+      const text = `${userId} • ${new Date().toLocaleTimeString()}`;
+      document.getElementById("wmLocal").textContent = text;
+      document.getElementById("wmRemote").textContent = text;
+    }
+    setInterval(updateWatermark, 5000);
+    updateWatermark();
+
+    function applyBanUI(bannedUntil) {
+      isBanned = true;
+      joinRoomBtn.disabled = true;
+      randomBtn.disabled = true;
+      const untilText = new Date(bannedUntil).toLocaleString("en-IN");
+      strikePill.textContent = `Banned till ${untilText}`;
+      strikePill.className = "pill ban";
+      statusEl.textContent = `3 strikes पूरे होने पर आपका अकाउंट ${untilText} तक बंद कर दिया गया है।`;
+      cleanup(true);
+    }
+
+    async function checkModeration() {
+      try {
+        const res = await fetch(`/api/moderation-status?userId=${encodeURIComponent(userId)}`);
+        const data = await res.json();
+        if (data.banned) {
+          applyBanUI(data.bannedUntil);
+        } else {
+          strikePill.textContent = `Strikes: ${data.strikes || 0} / 3`;
+        }
+      } catch {}
+    }
+
+    async function reportViolation(reason) {
+      if (!pc && !ws) return;
+      const now = Date.now();
+      if (now - lastViolationAt < 4000) return;
+      lastViolationAt = now;
+
+      try {
+        const res = await fetch("/api/report-violation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId, reason })
+        });
+        const data = await res.json();
+        if (data.banned) {
+          applyBanUI(data.bannedUntil);
+        } else {
+          strikePill.textContent = `Strikes: ${data.strikes} / 3`;
+          statusEl.textContent = `चेतावनी: संदिग्ध गतिविधि (${reason}) — Strike ${data.strikes}/3`;
+        }
+      } catch {}
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        document.body.classList.add("privacy-blur");
+        reportViolation("tab_hidden");
+      } else {
+        document.body.classList.remove("privacy-blur");
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "PrintScreen") {
+        document.body.classList.add("privacy-blur");
+        reportViolation("print_screen");
+        setTimeout(() => document.body.classList.remove("privacy-blur"), 1500);
+      }
+    });
+
+    async function startMedia() {
+      localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      localVideo.srcObject = localStream;
+    }
+
+    function createPeer() {
+      if (pc) pc.close();
+      pc = new RTCPeerConnection(rtcConfig);
+      localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+      pc.ontrack = (e) => { remoteVideo.srcObject = e.streams[0]; statusEl.textContent = "कॉल कनेक्ट हो गई!"; };
+      pc.onicecandidate = (e) => {
+        if (e.candidate && ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "candidate", candidate: e.candidate }));
+        }
+      };
+    }
+
+    function cleanup(keepBan = false) {
+      if (pc) { pc.close(); pc = null; }
+      if (ws) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "leave" }));
+        ws.close();
+        ws = null;
+      }
+      localStream?.getTracks().forEach((t) => t.stop());
+      localStream = null;
+      localVideo.srcObject = null;
+      remoteVideo.srcObject = null;
+      remoteLabel.textContent = "दूसरा व्यक्ति";
+      if (!keepBan && !isBanned) {
+        joinRoomBtn.disabled = false;
+        randomBtn.disabled = false;
+      }
+      muteBtn.disabled = true;
+      camBtn.disabled = true;
+      leaveBtn.disabled = true;
+    }
+
+    function ensureSocket(onOpenAction) {
+      const protocol = window.location.protocol === "https:" ? "wss://" : "ws://";
+      ws = new WebSocket(`${protocol}${window.location.host}`);
+      ws.onopen = onOpenAction;
+      ws.onmessage = async (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "banned") return applyBanUI(msg.bannedUntil);
+        if (msg.type === "full") { alert("Room भरा हुआ है।"); cleanup(); return; }
+        if (msg.type === "waiting-random") { statusEl.textContent = "Random partner खोजा जा रहा है..."; return; }
+
+        if (msg.type === "matched") {
+          remoteLabel.textContent = msg.peerNick || "Stranger";
+          statusEl.textContent = "Partner मिल गया, कनेक्ट हो रहा है...";
+          if (msg.initiator) {
+            createPeer();
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            ws.send(JSON.stringify({ type: "offer", offer }));
+          }
+          return;
+        }
+
+        if (msg.type === "peer-joined") {
+          if (msg.meta?.nick) remoteLabel.textContent = msg.meta.nick;
+          createPeer();
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          ws.send(JSON.stringify({ type: "offer", offer }));
+        } else if (msg.type === "offer") {
+          createPeer();
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.offer));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          ws.send(JSON.stringify({ type: "answer", answer }));
+        } else if (msg.type === "answer") {
+          if (pc) await pc.setRemoteDescription(new RTCSessionDescription(msg.answer));
+        } else if (msg.type === "candidate") {
+          if (pc) await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        } else if (msg.type === "peer-left") {
+          remoteVideo.srcObject = null;
+          if (pc) { pc.close(); pc = null; }
+          statusEl.textContent = "दूसरा व्यक्ति कॉल से बाहर चला गया।";
+        }
+      };
+    }
+
+    joinRoomBtn.onclick = async () => {
+      if (isBanned) return;
+      const room = roomInput.value.trim();
+      if (!room) return alert("Room code डालें!");
+      try { await startMedia(); } catch { return alert("कैमरा/माइक परमिशन दें।"); }
+      joinRoomBtn.disabled = true; randomBtn.disabled = true;
+      muteBtn.disabled = false; camBtn.disabled = false; leaveBtn.disabled = false;
+      ensureSocket(() => {
+        ws.send(JSON.stringify({ type: "join-room", room, userId, nick: nickInput.value.trim() || "Guest" }));
+        statusEl.textContent = `Room "${room}" में इंतज़ार जारी...`;
+      });
+    };
+
+    randomBtn.onclick = async () => {
+      if (isBanned) return;
+      try { await startMedia(); } catch { return alert("कैमरा/माइक परमिशन दें।"); }
+      joinRoomBtn.disabled = true; randomBtn.disabled = true;
+      muteBtn.disabled = false; camBtn.disabled = false; leaveBtn.disabled = false;
+      ensureSocket(() => {
+        ws.send(JSON.stringify({ type: "find-random", userId, nick: nickInput.value.trim() || "Stranger" }));
+        statusEl.textContent = "Random partner खोजा जा रहा है...";
+      });
+    };
+
+    muteBtn.onclick = () => { const t = localStream?.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; muteBtn.textContent = t.enabled ? "Mute" : "Unmute"; } };
+    camBtn.onclick = () => { const t = localStream?.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; camBtn.textContent = t.enabled ? "Camera Off" : "Camera On"; } };
+    leaveBtn.onclick = () => { cleanup(); statusEl.textContent = "कॉल समाप्त हो गई।"; };
+
+    checkModeration();
+  </script>
+</body>
+</html>

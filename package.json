@@ -1,0 +1,13 @@
+{
+  "name": "free-video-call-app",
+  "version": "4.0.0",
+  "description": "WebRTC Video Call with Room Code, Random Call, VIP Locked, and Best-Effort Strike Ban",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.18.0"
+  }
+}
